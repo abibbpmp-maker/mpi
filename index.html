@@ -1085,28 +1085,328 @@
   <!-- ==================== JAVASCRIPT UTAMA ==================== -->
   <script>
     /* =========================================================================
-       1. STATE GLOBAL & DATA KONFIGURASI
+       1. STATE GLOBAL & KONFIGURASI
        ========================================================================= */
     const TAB_ORDER = ['apersepsi', 'asesmenAwal', 'materi', 'simulasi', 'kuis', 'asesmenAkhir', 'refleksi'];
-    const TEACHER_PASSWORD = 'guru123'; // Silakan ubah sesuai kebutuhan guru
+    const TEACHER_PASSWORD = 'guru123'; // Ubah sesuai password guru
 
-    // URL Web App Google Apps Script (terhubung ke Google Sheets)
+    // URL Web App Google Apps Script (harus berakhiran /exec & akses: Siapa saja / Anyone)
     const GAS_API_URL = 'https://script.google.com/macros/s/AKfycbzg29PqWtMsDr5D9KZqtM-Q2VIoledfFlyWTgKZDWYfsiyv5Rz7xiETxmyHFEx1o2Y5Bw/exec';
 
+    // Data cadangan jika sedang mode pratinjau lokal atau jaringan terputus
     const SAMPLE_SISWA = [
-// ... existing code ... -->
+      { kelas: 'X-1', nama: 'Ahmad Fauzan', password: '101' },
+      { kelas: 'X-1', nama: 'Aulia Rahmawati', password: '102' },
+      { kelas: 'X-1', nama: 'Budi Santoso', password: '103' },
+      { kelas: 'X-2', nama: 'Citra Dewi Lestari', password: '201' },
+      { kelas: 'X-2', nama: 'Dimas Pratama', password: '202' },
+      { kelas: 'X-2', nama: 'Eka Putri Wulandari', password: '203' },
+      { kelas: 'X-3', nama: 'Fajar Nugroho', password: '301' },
+      { kelas: 'X-3', nama: 'Gita Permata Sari', password: '302' }
+    ];
+
     const appState = {
       isGAS: typeof google !== 'undefined' && google.script && google.script.run,
       useFetchAPI: typeof GAS_API_URL === 'string' && GAS_API_URL.trim().startsWith('http'),
+      uiInitialized: false,
       siswaList: [],
       currentUser: null,
-// ... existing code ... -->
+      currentTab: 'apersepsi',
+      muted: false,
+      nkAnswers: { kesiapan: '', gaya: '', minat: '' },
+      skorAwal: 0,
+      asesmenAwalDone: false,
+      skorAkhir: 0,
+      asesmenAkhirDone: false,
+      ratingPemahaman: 0,
+      perasaanBelajar: '',
+      rekapData: [],
+      filteredRekap: [],
+      selectedDetailItem: null
+    };
+
     /* =========================================================================
-       3. INISIALISASI & LOGIN MURID (TERHUBUNG DENGAN kode.gs / API GITHUB)
+       2. BANK DATA MATERI, SOAL, & AUDIO WEB API
+       ========================================================================= */
+    const SOAL_ASESMEN_AWAL = [
+      {
+        q: '1. Mengapa virus sering disebut sebagai "makhluk peralihan" antara benda mati dan makhluk hidup?',
+        opts: [
+          'Karena virus berukuran sangat besar dan memiliki banyak sel',
+          'Karena virus dapat dikristalkan di luar inang, tetapi mampu bereplikasi di dalam sel hidup',
+          'Karena virus mampu membuat makanannya sendiri melalui fotosintesis',
+          'Karena virus hanya dapat hidup di dalam air laut'
+        ],
+        ans: 1
+      },
+      {
+        q: '2. Bagian tubuh virus yang berfungsi melindungi materi genetik (DNA/RNA) disebut...',
+        opts: ['Dinding sel', 'Kapsid', 'Sitoplasma', 'Ribosom'],
+        ans: 1
+      },
+      {
+        q: '3. Virus yang menyerang dan menginfeksi sel bakteri dikenal dengan istilah...',
+        opts: ['Bakteriofag', 'Retrovirus', 'Mikroba autotrof', 'Antibiotik'],
+        ans: 0
+      },
+      {
+        q: '4. Penyakit berikut ini yang disebabkan oleh infeksi virus pada manusia adalah...',
+        opts: ['TBC dan Tifus', 'Influenza dan Demam Berdarah (DBD)', 'Malaria dan Panu', 'Kolera dan Antraks'],
+        ans: 1
+      },
+      {
+        q: '5. Pernyataan yang BENAR mengenai ukuran dan struktur sel virus adalah...',
+        opts: [
+          'Virus memiliki inti sel sejati dan mitokondria',
+          'Virus lebih besar daripada sel darah merah',
+          'Virus bersifat aseluler (bukan sel) dan hanya terlihat dengan mikroskop elektron',
+          'Virus memiliki DNA dan RNA secara bersamaan di setiap tubuhnya'
+        ],
+        ans: 2
+      }
+    ];
+
+    const PART_INFO = {
+      kapsid: {
+        tag: 'Pelindung Utama',
+        title: 'Kapsid (Selubung Protein)',
+        desc: 'Kapsid tersusun atas subunit protein bernama kapsomer. Fungsinya melindungi asam nukleat (DNA/RNA) di dalamnya serta memberi bentuk khas pada tubuh virus.'
+      },
+      dna: {
+        tag: 'Materi Genetik',
+        title: 'Asam Nukleat (DNA atau RNA)',
+        desc: 'Berisi instruksi genetik untuk mengendalikan metabolisme sel inang agar memproduksi partikel virus baru. Virus hanya memiliki salah satu: DNA saja atau RNA saja.'
+      },
+      leher: {
+        tag: 'Penghubung',
+        title: 'Leher (Collar)',
+        desc: 'Menghubungkan bagian kepala (kapsid) dengan selubung ekor sekaligus menjadi jalur lewatnya DNA virus saat proses injeksi ke dalam sel inang.'
+      },
+      ekor: {
+        tag: 'Saluran Injeksi',
+        title: 'Selubung Ekor (Tail Sheath)',
+        desc: 'Struktur tabung protein kontraktil yang dapat memendek seperti jarum suntik untuk mendorong DNA virus menembus dinding sel bakteri inang.'
+      },
+      lempeng: {
+        tag: 'Pendaratan & Penusuk',
+        title: 'Lempeng Dasar & Jarum Penusuk',
+        desc: 'Berfungsi menambatkan virus pada permukaan bakteri dan menghasilkan enzim lisozim untuk melubangi dinding sel bakteri saat penetrasi.'
+      },
+      serabut: {
+        tag: 'Reseptor Penempel',
+        title: 'Serabut Ekor (Tail Fibers)',
+        desc: 'Berfungsi seperti kaki sensorik yang mengenali dan menempel secara spesifik pada reseptor di dinding sel bakteri inang pada tahap adsorpsi.'
+      }
+    };
+
+    const CYCLE_DATA = {
+      litik: [
+        { step: '1. Adsorpsi', icon: '🧲', desc: 'Serabut ekor virus menempel pada reseptor spesifik di dinding sel bakteri inang.' },
+        { step: '2. Penetrasi', icon: '💉', desc: 'Enzim lisozim melubangi dinding sel, lalu DNA virus disuntikkan ke dalam sitoplasma bakteri.' },
+        { step: '3. Sintesis', icon: '⚙️', desc: 'DNA virus mengambil alih sel inang untuk mencetak salinan DNA dan protein kapsid virus.' },
+        { step: '4. Perakitan', icon: '🧩', desc: 'Komponen kepala, ekor, dan DNA dirakit menjadi ratusan virion baru yang utuh.' },
+        { step: '5. Lisis', icon: '💥', desc: 'Sel inang pecah (mati) dan melepaskan ratusan virus baru yang siap menginfeksi sel lain.' }
+      ],
+      lisogenik: [
+        { step: '1. Adsorpsi', icon: '🧲', desc: 'Virus menempel pada permukaan dinding sel bakteri inang yang cocok.' },
+        { step: '2. Penetrasi', icon: '💉', desc: 'Materi genetik virus dimasukkan ke dalam sel bakteri tanpa langsung menghancurkannya.' },
+        { step: '3. Penggabungan', icon: '🧬', desc: 'DNA virus menyisip ke kromosom bakteri membentuk profag (tidak aktif / dorman).' },
+        { step: '4. Pembelahan', icon: '🔄', desc: 'Setiap kali bakteri membelah diri, profag ikut tergandakan ke seluruh sel anakan bakteri.' },
+        { step: '5. Pemisahan', icon: '⚡', desc: 'Jika kondisi inang melemah (radiasi/stres), profag memisahkan diri dan masuk ke daur litik.' }
+      ]
+    };
+
+    const KUIS_PROSES = [
+      {
+        q: 'Ilmuwan yang pertama kali berhasil mengkristalkan Tobacco Mosaic Virus (TMV) sehingga membuktikan sifat benda mati virus adalah...',
+        opts: ['Dmitri Ivanovsky', 'Martinus Beijerinck', 'Wendell M. Stanley', 'Louis Pasteur'],
+        ans: 2,
+        exp: 'Pada tahun 1935, Wendell M. Stanley berhasil mengkristalkan TMV dan menunjukkan bahwa kristal tersebut tetap mampu menginfeksi jika dilarutkan kembali.'
+      },
+      {
+        q: 'Pada struktur Bakteriofag T4, bagian yang berfungsi mengenali reseptor dan menempel pada dinding sel bakteri adalah...',
+        opts: ['Kapsid', 'Serabut ekor', 'Asam nukleat', 'Leher'],
+        ans: 1,
+        exp: 'Serabut ekor (tail fibers) berperan mengenali molekul reseptor spesifik pada permukaan sel bakteri selama tahap adsorpsi.'
+      },
+      {
+        q: 'Tahap ketika DNA virus menyisip ke dalam kromosom sel bakteri dan ikut membelah tanpa mematikan inang disebut...',
+        opts: ['Lisis', 'Adsorpsi', 'Pembentukan profag (Lisogenik)', 'Perakitan virion'],
+        ans: 2,
+        exp: 'Pada daur lisogenik, DNA virus bergabung dengan DNA bakteri membentuk profag sehingga sel inang tetap hidup dan ikut menggandakan gen virus.'
+      },
+      {
+        q: 'Mengapa antibiotik (seperti amoksisilin) TIDAK efektif untuk menyembuhkan flu atau COVID-19?',
+        opts: [
+          'Karena virus memiliki dinding sel yang terlalu tebal',
+          'Karena antibiotik menargetkan struktur sel bakteri, sedangkan virus tidak memiliki sel',
+          'Karena virus hidup di luar tubuh manusia',
+          'Karena antibiotik hanya bekerja pada tumbuhan'
+        ],
+        ans: 1,
+        exp: 'Antibiotik merusak dinding sel atau ribosom bakteri. Virus bersifat aseluler dan tidak memiliki dinding sel maupun ribosom sendiri.'
+      },
+      {
+        q: 'Salah satu peranan virus yang MENGUNTUNGKAN dalam bidang kedokteran modern adalah...',
+        opts: [
+          'Menyebabkan penyakit mosaik pada tembakau',
+          'Merusak sel limfosit T pada manusia',
+          'Pembuatan vaksin dan vektor terapi gen',
+          'Menimbulkan penyakit tetelo pada unggas'
+        ],
+        ans: 2,
+        exp: 'Virus yang dilemahkan/dimatikan dimanfaatkan untuk membuat vaksin guna merangsang sistem imun, serta dimodifikasi sebagai vektor terapi gen.'
+      }
+    ];
+
+    const SOAL_ASESMEN_AKHIR = [
+      {
+        q: '1. Ciri utama yang membedakan virus dari bakteri adalah...',
+        opts: [
+          'Virus memiliki membran sel dan ribosom, bakteri tidak',
+          'Virus bersifat aseluler dan hanya memiliki DNA atau RNA saja',
+          'Virus dapat berkembang biak di medium agar-agar bebas sel',
+          'Virus berukuran jauh lebih besar daripada bakteri'
+        ],
+        ans: 1
+      },
+      {
+        q: '2. Virus disebut sebagai parasit intraseluler obligat karena...',
+        opts: [
+          'Hanya dapat bereplikasi di dalam sel hidup inang',
+          'Dapat hidup bebas di udara terbuka selama bertahun-tahun',
+          'Mampu berfotosintesis di bawah sinar matahari',
+          'Selalu menguntungkan semua jenis makhluk hidup'
+        ],
+        ans: 0
+      },
+      {
+        q: '3. Subunit protein penyusun kapsid yang melindungi materi genetik virus disebut...',
+        opts: ['Nukleotida', 'Kapsomer', 'Peptidoglikan', 'Fosfolipid'],
+        ans: 1
+      },
+      {
+        q: '4. Urutan tahapan daur litik yang benar dari awal hingga akhir adalah...',
+        opts: [
+          'Adsorpsi → Penetrasi → Sintesis → Perakitan → Lisis',
+          'Penetrasi → Adsorpsi → Lisis → Sintesis → Perakitan',
+          'Adsorpsi → Penggabungan → Pembelahan → Sintesis → Lisis',
+          'Sintesis → Adsorpsi → Penetrasi → Perakitan → Lisis'
+        ],
+        ans: 0
+      },
+      {
+        q: '5. Perbedaan paling mendasar antara daur litik dan daur lisogenik terletak pada...',
+        opts: [
+          'Jenis mikroskop yang digunakan untuk mengamatinya',
+          'Daur litik langsung memecah sel inang, sedangkan daur lisogenik membentuk profag tanpa langsung mematikan inang',
+          'Daur lisogenik hanya terjadi pada tumbuhan, daur litik pada hewan',
+          'Daur litik tidak memerlukan tahap adsorpsi'
+        ],
+        ans: 1
+      },
+      {
+        q: '6. Enzim yang digunakan bakteriofag untuk melubangi dinding sel bakteri pada tahap penetrasi adalah...',
+        opts: ['Amilase', 'Lisozim', 'Lipase', 'Pepsin'],
+        ans: 1
+      },
+      {
+        q: '7. Virus HIV sangat berbahaya bagi sistem kekebalan tubuh manusia karena secara khusus menyerang...',
+        opts: ['Sel darah merah (eritrosit)', 'Sel limfosit T (CD4+)', 'Sel otot rangka', 'Sel epitel kulit'],
+        ans: 1
+      },
+      {
+        q: '8. Penyakit pada tanaman padi yang menyebabkan daun menguning dan tanaman menjadi kerdil disebabkan oleh virus...',
+        opts: ['TMV', 'CVPD', 'Tungro', 'NCD'],
+        ans: 2
+      },
+      {
+        q: '9. Pemberian vaksin kepada seseorang bertujuan untuk...',
+        opts: [
+          'Membunuh semua bakteri baik di usus',
+          'Merangsang sistem imun membentuk antibodi dan sel memori terhadap patogen tertentu',
+          'Mengganti seluruh DNA sel tubuh dengan DNA virus',
+          'Menghilangkan kebutuhan istirahat dan gizi seimbang'
+        ],
+        ans: 1
+      },
+      {
+        q: '10. Bentuk virus SARS-CoV-2 (Coronavirus) yang memiliki tonjolan glikoprotein (spike) di sekeliling amplop lipidnya berfungsi untuk...',
+        opts: [
+          'Menghasilkan energi ATP sendiri',
+          'Mengenali dan mengikat reseptor (ACE2) pada sel inang manusia',
+          'Mengubah virus menjadi sel bakteri',
+          'Melakukan pembelahan biner di udara'
+        ],
+        ans: 1
+      }
+    ];
+
+    // Web Audio API untuk efek suara ringan (tanpa file eksternal)
+    let audioCtx = null;
+    function playTone(freq = 520, duration = 0.09, type = 'sine') {
+      if (appState.muted) return;
+      try {
+        if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = type;
+        osc.frequency.value = freq;
+        gain.gain.setValueAtTime(0.08, audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + duration);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start();
+        osc.stop(audioCtx.currentTime + duration);
+      } catch (_) {}
+    }
+
+    function showToast(msg, type = 'info') {
+      const container = document.getElementById('toastContainer');
+      if (!container) return;
+      const colors = {
+        success: 'bg-emerald-600 text-white border-emerald-500',
+        error: 'bg-rose-600 text-white border-rose-500',
+        warn: 'bg-amber-500 text-slate-950 border-amber-400',
+        info: 'bg-slate-900 text-white border-slate-700'
+      };
+      const el = document.createElement('div');
+      el.className = `pointer-events-auto px-4 py-3 rounded-xl border shadow-lg text-xs sm:text-sm font-bold animate-fade ${colors[type] || colors.info}`;
+      el.textContent = msg;
+      container.appendChild(el);
+      setTimeout(() => {
+        el.style.opacity = '0';
+        el.style.transition = 'opacity 0.25s ease';
+        setTimeout(() => el.remove(), 260);
+      }, 3200);
+    }
+
+    function toggleMute() {
+      appState.muted = !appState.muted;
+      document.getElementById('muteIcon').textContent = appState.muted ? '🔇' : '🔊';
+      const lbl = document.getElementById('muteLabel');
+      if (lbl) lbl.textContent = appState.muted ? 'Mati' : 'Suara';
+      if (!appState.muted) playTone(600, 0.08);
+    }
+
+    function toggleFullscreen() {
+      try {
+        if (!document.fullscreenElement) {
+          document.documentElement.requestFullscreen();
+        } else {
+          document.exitFullscreen();
+        }
+      } catch (_) {
+        showToast('Layar penuh tidak didukung browser ini.', 'warn');
+      }
+    }
+
+    /* =========================================================================
+       3. INISIALISASI & KONEKSI GOOGLE SHEETS (GAS / FETCH / JSONP)
        ========================================================================= */
 
     /**
-     * Helper JSONP fallback jika fetch terblokir CORS/jaringan sekolah
+     * Fallback JSONP anti-CORS untuk GET ke Google Apps Script
      */
     function fetchGasJsonp(action, timeoutMs = 10000) {
       return new Promise((resolve, reject) => {
@@ -1123,7 +1423,7 @@
           if (done) return;
           done = true;
           cleanup();
-          reject(new Error('Koneksi ke Google Sheets melebihi batas waktu (timeout).'));
+          reject(new Error('Waktu koneksi habis (timeout).'));
         }, timeoutMs);
 
         window[cbName] = (data) => {
@@ -1139,7 +1439,7 @@
           done = true;
           clearTimeout(timer);
           cleanup();
-          reject(new Error('Gagal memuat respon JSONP dari Google Apps Script.'));
+          reject(new Error('Gagal memuat respon dari Google Apps Script.'));
         };
 
         const sep = GAS_API_URL.includes('?') ? '&' : '?';
@@ -1149,7 +1449,7 @@
     }
 
     /**
-     * Helper GET ke Google Apps Script dengan timeout 10 detik + otomatis fallback JSONP
+     * GET ke Google Apps Script dengan batas waktu 10 detik + otomatis fallback JSONP
      */
     async function fetchGasGet(action, timeoutMs = 10000) {
       const sep = GAS_API_URL.includes('?') ? '&' : '?';
@@ -1168,10 +1468,22 @@
 
         const text = await resp.text();
         return JSON.parse(text);
-      } catch (fetchErr) {
-        // Jika fetch gagal (misalnya CORS atau redirect), coba JSONP
+      } catch (_) {
+        // Jika fetch gagal (misalnya CORS/redirect), coba lewat JSONP
         return await fetchGasJsonp(action, timeoutMs);
       }
+    }
+
+    function fallbackSampleSiswa(alasan) {
+      appState.siswaList = SAMPLE_SISWA.slice();
+      populateKelasDropdown();
+      const statusEl = document.getElementById('studentDataStatus');
+      statusEl.className = 'mb-4 px-3.5 py-2.5 rounded-xl bg-amber-50 border border-amber-300 text-xs sm:text-sm font-semibold text-amber-900 flex flex-wrap items-center justify-between gap-2';
+      statusEl.innerHTML = `
+        <span>⚠️ ${alasan}</span>
+        <button type="button" onclick="initApp()" class="px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shrink-0">🔄 Coba Lagi</button>
+      `;
+      document.getElementById('localPreviewHint').classList.remove('hidden');
     }
 
     async function initApp() {
@@ -1185,6 +1497,7 @@
           populateKelasDropdown();
           statusEl.className = 'mb-4 px-3.5 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs sm:text-sm font-bold text-emerald-800 flex items-center gap-2';
           statusEl.innerHTML = `<span>✅</span> Terhubung ke Google Sheets (${res.data.length} murid siap masuk).`;
+          document.getElementById('localPreviewHint').classList.add('hidden');
         } else if (res && res.status === 'error') {
           fallbackSampleSiswa('Error dari Sheets: ' + (res.message || 'Tidak diketahui'));
         } else {
@@ -1202,14 +1515,12 @@
           const res = await fetchGasGet('ambilDataSiswa', 10000);
           onSiswaLoaded(res);
         } catch (err) {
-          fallbackSampleSiswa('Gagal terhubung ke API Google Sheets (' + err.message + '). Pastikan Web App sudah di-deploy sebagai "Siapa saja (Anyone)".');
+          fallbackSampleSiswa('Gagal terhubung ke Google Sheets (' + err.message + '). Pastikan Web App di-deploy "Siapa saja (Anyone)".');
         }
       } else {
-        fallbackSampleSiswa('Mode Pratinjau Lokal aktif (isi GAS_API_URL untuk koneksi Google Sheets).');
-        document.getElementById('localPreviewHint').classList.remove('hidden');
+        fallbackSampleSiswa('Mode Pratinjau Lokal aktif.');
       }
 
-      // Render komponen awal (cukup sekali agar tidak duplikat saat tombol muat ulang ditekan)
       if (!appState.uiInitialized) {
         appState.uiInitialized = true;
         renderAsesmenAwalQuestions();
@@ -1218,7 +1529,886 @@
         renderAsesmenAkhirQuestions();
       }
     }
-// ... existing code ... -->
+
+    function populateKelasDropdown() {
+      const selKelas = document.getElementById('selectKelas');
+      const selNama = document.getElementById('selectNama');
+      const kelasUnik = [...new Set(appState.siswaList.map(s => s.kelas))].sort();
+
+      selKelas.innerHTML = '<option value="">-- Pilih Kelas --</option>';
+      kelasUnik.forEach(k => {
+        const opt = document.createElement('option');
+        opt.value = k;
+        opt.textContent = k;
+        selKelas.appendChild(opt);
+      });
+
+      selNama.innerHTML = '<option value="">-- Pilih Kelas Terlebih Dahulu --</option>';
+      selNama.disabled = true;
+    }
+
+    function populateNamaByKelas() {
+      const kelas = document.getElementById('selectKelas').value;
+      const selNama = document.getElementById('selectNama');
+
+      if (!kelas) {
+        selNama.innerHTML = '<option value="">-- Pilih Kelas Terlebih Dahulu --</option>';
+        selNama.disabled = true;
+        return;
+      }
+
+      const muridKelas = appState.siswaList
+        .filter(s => s.kelas === kelas)
+        .sort((a, b) => a.nama.localeCompare(b.nama));
+
+      selNama.innerHTML = '<option value="">-- Pilih Nama Murid --</option>';
+      muridKelas.forEach(m => {
+        const opt = document.createElement('option');
+        opt.value = m.nama;
+        opt.textContent = m.nama;
+        selNama.appendChild(opt);
+      });
+      selNama.disabled = false;
+    }
+
+    function handleStudentLogin(event) {
+      event.preventDefault();
+      const kelas = document.getElementById('selectKelas').value;
+      const nama = document.getElementById('selectNama').value;
+      const pass = document.getElementById('inputPasswordSiswa').value.trim();
+      const errEl = document.getElementById('loginErrorMsg');
+
+      const found = appState.siswaList.find(s => s.kelas === kelas && s.nama === nama);
+      if (!found || String(found.password).trim() !== pass) {
+        errEl.textContent = '❌ Password murid salah! Cek kembali password dari guru.';
+        errEl.classList.remove('hidden');
+        playTone(220, 0.18, 'sawtooth');
+        return;
+      }
+
+      errEl.classList.add('hidden');
+      appState.currentUser = { kelas: found.kelas, nama: found.nama };
+      playTone(660, 0.12, 'triangle');
+
+      // Update badge header PC & HP
+      document.getElementById('badgeNamaSiswa').textContent = found.nama;
+      document.getElementById('badgeKelasSiswa').textContent = found.kelas;
+      document.getElementById('headerStudentBadge').classList.remove('hidden');
+
+      document.getElementById('mobileBadgeNama').textContent = found.nama;
+      document.getElementById('mobileBadgeKelas').textContent = found.kelas;
+      document.getElementById('mobileStudentStrip').classList.remove('hidden');
+
+      document.getElementById('screenLogin').classList.add('hidden');
+      document.getElementById('screenApp').classList.remove('hidden');
+      document.getElementById('mobileBottomNav').classList.remove('hidden');
+
+      updateRefleksiSummary();
+      switchTab('apersepsi');
+      showToast(`Selamat datang, ${found.nama}!`, 'success');
+    }
+
+    function konfirmasiKeluarSiswa() {
+      document.getElementById('modalConfirmLogout').classList.remove('hidden');
+    }
+    function tutupModalLogout() {
+      document.getElementById('modalConfirmLogout').classList.add('hidden');
+    }
+    function prosesLogoutSiswa() {
+      tutupModalLogout();
+      appState.currentUser = null;
+      document.getElementById('headerStudentBadge').classList.add('hidden');
+      document.getElementById('mobileStudentStrip').classList.add('hidden');
+      document.getElementById('screenApp').classList.add('hidden');
+      document.getElementById('mobileBottomNav').classList.add('hidden');
+      document.getElementById('screenLogin').classList.remove('hidden');
+      document.getElementById('inputPasswordSiswa').value = '';
+      showToast('Berhasil keluar dari sesi belajar.', 'info');
+    }
+
+    /* =========================================================================
+       4. NAVIGASI 7 TAHAP (PC & BOTTOM NAV HP)
+       ========================================================================= */
+    function switchTab(tabId) {
+      if (!TAB_ORDER.includes(tabId)) return;
+      appState.currentTab = tabId;
+      playTone(520, 0.06);
+
+      document.querySelectorAll('.tab-section').forEach(sec => sec.classList.add('hidden'));
+      const activeSec = document.getElementById('tab-' + tabId);
+      if (activeSec) activeSec.classList.remove('hidden');
+
+      document.querySelectorAll('.nav-pill').forEach(btn => {
+        const isAct = btn.dataset.tab === tabId;
+        btn.classList.toggle('active', isAct);
+        if (isAct) {
+          btn.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+        }
+      });
+
+      const idx = TAB_ORDER.indexOf(tabId);
+      const pct = ((idx + 1) / TAB_ORDER.length) * 100;
+      document.getElementById('progressLabel').textContent = `Tahap ${idx + 1} / ${TAB_ORDER.length}`;
+      document.getElementById('progressBarFill').style.width = `${pct}%`;
+
+      // Update Bottom Nav Mobile
+      document.getElementById('mobileBottomStepText').textContent = `${idx + 1} / ${TAB_ORDER.length}`;
+      document.getElementById('btnMobilePrev').disabled = idx === 0;
+      document.getElementById('btnMobileNext').disabled = idx === TAB_ORDER.length - 1;
+
+      if (tabId === 'simulasi') {
+        setTimeout(() => {
+          initLab3D();
+          resizeLabCanvas();
+        }, 60);
+      }
+      if (tabId === 'refleksi') {
+        updateRefleksiSummary();
+      }
+
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    function navigateStep(delta) {
+      const idx = TAB_ORDER.indexOf(appState.currentTab);
+      const nextIdx = idx + delta;
+      if (nextIdx >= 0 && nextIdx < TAB_ORDER.length) {
+        switchTab(TAB_ORDER[nextIdx]);
+      }
+    }
+
+    /* =========================================================================
+       5. TAB 1: APERSEPSI
+       ========================================================================= */
+    function pilihPemantik(pilihan) {
+      playTone(580, 0.08);
+      const box = document.getElementById('responPemantik');
+      const pesan = {
+        hidup: '🧬 Menarik! Virus memang punya materi genetik dan bisa berkembang biak di dalam sel hidup. Tapi mengapa ia bisa dikristalkan seperti garam di luar sel inang? Yuk, kita cari tahu di materi!',
+        mati: '🪨 Pengamatan yang kritis! Di luar sel hidup, virus memang pasif seperti benda mati dan tidak punya sel. Namun begitu masuk ke inang, ia bisa menggandakan diri ribuan kali. Penasaran bagaimana caranya?',
+        peralihan: '✨ Tepat sekali! Para ahli biologi menyebut virus sebagai entitas peralihan (metaorganisme) karena memiliki sifat benda mati di luar sel inang sekaligus sifat makhluk hidup saat menginfeksi sel.'
+      };
+      box.innerHTML = pesan[pilihan] || '';
+      box.classList.remove('hidden');
+    }
+
+    /* =========================================================================
+       6. TAB 2: ASESMEN AWAL (NON-KOGNITIF & KOGNITIF)
+       ========================================================================= */
+    function pilihNK(key, val, btnEl) {
+      playTone(540, 0.06);
+      appState.nkAnswers[key] = val;
+      const group = btnEl.parentElement;
+      group.querySelectorAll('.nk-btn').forEach(b => {
+        b.classList.remove('bg-indigo-600', 'text-white', 'border-indigo-600');
+        b.classList.add('bg-white', 'text-slate-800', 'border-indigo-200');
+      });
+      btnEl.classList.remove('bg-white', 'text-slate-800', 'border-indigo-200');
+      btnEl.classList.add('bg-indigo-600', 'text-white', 'border-indigo-600');
+    }
+
+    function renderAsesmenAwalQuestions() {
+      const container = document.getElementById('asesmenAwalContainer');
+      container.innerHTML = SOAL_ASESMEN_AWAL.map((item, idx) => `
+        <div class="p-4 sm:p-5 rounded-2xl bg-slate-50 border border-slate-200">
+          <p class="font-bold text-slate-900 text-sm sm:text-base mb-3">${item.q}</p>
+          <div class="grid grid-cols-1 gap-2">
+            ${item.opts.map((opt, oIdx) => `
+              <label class="flex items-center gap-3 p-3 rounded-xl bg-white border-2 border-slate-200 hover:border-teal-400 cursor-pointer transition text-xs sm:text-sm font-medium">
+                <input type="radio" name="awal_q_${idx}" value="${oIdx}" class="w-4 h-4 accent-teal-600 shrink-0" />
+                <span>${opt}</span>
+              </label>
+            `).join('')}
+          </div>
+        </div>
+      `).join('');
+    }
+
+    function selesaikanAsesmenAwal() {
+      let benar = 0;
+      let terjawab = 0;
+      SOAL_ASESMEN_AWAL.forEach((item, idx) => {
+        const checked = document.querySelector(`input[name="awal_q_${idx}"]:checked`);
+        if (checked) {
+          terjawab++;
+          if (Number(checked.value) === item.ans) benar++;
+        }
+      });
+
+      if (terjawab < SOAL_ASESMEN_AWAL.length) {
+        showToast('Yuk, lengkapi ke-5 soal pemetaan awal dulu ya!', 'warn');
+        return;
+      }
+
+      const skor = Math.round((benar / SOAL_ASESMEN_AWAL.length) * 100);
+      appState.skorAwal = skor;
+      appState.asesmenAwalDone = true;
+      playTone(680, 0.14, 'triangle');
+
+      let icon = '🌱', judul = 'Penjelajah Baru (Skor Awal: ' + skor + ')', pesan = 'Awal yang sangat baik! Mari bangun pemahaman dari dasar melalui diagram dan simulasi 3D di tahap berikutnya.';
+      if (skor >= 80) {
+        icon = '🚀'; judul = 'Modal Awal Sangat Kuat (Skor Awal: ' + skor + ')';
+        pesan = 'Keren! Kamu sudah punya bekal dasar yang mantap. Mari perdalam mekanisme litik-lisogenik dan peran virus di tahap materi.';
+      } else if (skor >= 60) {
+        icon = '🌟'; judul = 'Siap Berkembang (Skor Awal: ' + skor + ')';
+        pesan = 'Bekal awalmu sudah cukup baik! Sedikit lagi konsep-konsep penting tentang virus akan semakin jelas.';
+      }
+
+      document.getElementById('awalBadgeIcon').textContent = icon;
+      document.getElementById('awalKategoriJudul').textContent = judul;
+      document.getElementById('awalKategoriPesan').textContent = pesan;
+      document.getElementById('awalNKInfo').textContent = `Profil Non-Kognitif: ${getNonKognitifString()}`;
+      document.getElementById('hasilAsesmenAwal').classList.remove('hidden');
+      updateRefleksiSummary();
+    }
+
+    function getNonKognitifString() {
+      const k = appState.nkAnswers.kesiapan || 'Belum dipilih';
+      const g = appState.nkAnswers.gaya || 'Belum dipilih';
+      const m = appState.nkAnswers.minat || 'Belum dipilih';
+      return `Kesiapan: ${k} | Gaya: ${g} | Akrab: ${m}`;
+    }
+
+    /* =========================================================================
+       7. TAB 3: MATERI POKOK (SUB-TAB, SVG INTERAKTIF, SIKLUS)
+       ========================================================================= */
+    function showMateriSub(sub) {
+      playTone(500, 0.06);
+      document.querySelectorAll('.materi-panel').forEach(p => p.classList.add('hidden'));
+      document.getElementById('materi-' + sub).classList.remove('hidden');
+
+      document.querySelectorAll('.materi-sub-btn').forEach(btn => {
+        btn.classList.remove('bg-teal-600', 'text-white', 'shadow-sm');
+        btn.classList.add('bg-slate-100', 'text-slate-800');
+      });
+      const activeBtn = document.getElementById('subBtn-' + sub);
+      activeBtn.classList.remove('bg-slate-100', 'text-slate-800');
+      activeBtn.classList.add('bg-teal-600', 'text-white', 'shadow-sm');
+    }
+
+    function selectVirusPart(part) {
+      const info = PART_INFO[part];
+      if (!info) return;
+      playTone(620, 0.07);
+
+      document.querySelectorAll('.svg-part').forEach(el => el.classList.remove('active-part'));
+      const svgEl = document.getElementById('svg-' + part);
+      if (svgEl) svgEl.classList.add('active-part');
+
+      document.querySelectorAll('.part-pill').forEach(btn => {
+        const active = btn.dataset.part === part;
+        btn.classList.toggle('bg-teal-600', active);
+        btn.classList.toggle('text-white', active);
+        btn.classList.toggle('bg-slate-100', !active);
+        btn.classList.toggle('text-slate-700', !active);
+      });
+
+      document.getElementById('partInfoTag').textContent = info.tag;
+      document.getElementById('partInfoTitle').textContent = info.title;
+      document.getElementById('partInfoDesc').textContent = info.desc;
+    }
+
+    function setCycleView(mode) {
+      playTone(540, 0.06);
+      const btnL = document.getElementById('btnCycleLitik');
+      const btnG = document.getElementById('btnCycleLisogenik');
+
+      if (mode === 'litik') {
+        btnL.className = 'btn-touch !min-h-[42px] !text-xs sm:!text-sm bg-rose-600 text-white';
+        btnG.className = 'btn-touch !min-h-[42px] !text-xs sm:!text-sm bg-slate-100 text-slate-800';
+      } else {
+        btnG.className = 'btn-touch !min-h-[42px] !text-xs sm:!text-sm bg-indigo-600 text-white';
+        btnL.className = 'btn-touch !min-h-[42px] !text-xs sm:!text-sm bg-slate-100 text-slate-800';
+      }
+
+      const steps = CYCLE_DATA[mode] || [];
+      const accent = mode === 'litik' ? 'border-rose-200 bg-rose-50/70 text-rose-950' : 'border-indigo-200 bg-indigo-50/70 text-indigo-950';
+      document.getElementById('cycleStepsGrid').innerHTML = steps.map(s => `
+        <div class="p-4 rounded-2xl border ${accent} flex flex-col gap-1.5">
+          <div class="text-2xl">${s.icon}</div>
+          <h4 class="font-extrabold text-sm sm:text-base">${s.step}</h4>
+          <p class="text-xs text-slate-700 leading-relaxed">${s.desc}</p>
+        </div>
+      `).join('');
+    }
+
+    /* =========================================================================
+       8. TAB 4: SIMULASI LAB VIROLOGI 3D (CANVAS 3D RINGAN RAMAH HP & PC)
+       ========================================================================= */
+    const LAB_SPECS = {
+      phage: {
+        badge: '🦠 Bakteriofag T4 (Kompleks)',
+        title: 'Bakteriofag T4',
+        text: 'Virus pemakan bakteri (E. coli). Memiliki kepala polihedral berisi DNA ganda, selubung ekor kontraktil, dan serabut ekor untuk menempel pada dinding sel inang.'
+      },
+      corona: {
+        badge: '👑 Coronavirus (Amplop + Spike)',
+        title: 'Coronavirus (SARS-CoV-2)',
+        text: 'Virus bulat beramplop lipid dengan protein mahkota (spike) di permukaannya untuk mengikat reseptor ACE2 sel inang. Materi genetiknya berupa RNA untai tunggal.'
+      },
+      tmv: {
+        badge: '🧬 TMV (Heliks Batang)',
+        title: 'Tobacco Mosaic Virus (TMV)',
+        text: 'Virus berbentuk batang heliks yang menyerang daun tembakau. Kapsomernya tersusun spiral mengelilingi untai RNA di bagian tengah.'
+      },
+      adeno: {
+        badge: '💎 Adenovirus (Ikosahedral)',
+        title: 'Adenovirus',
+        text: 'Virus tanpa amplop berbentuk ikosahedral simetris (20 sisi segitiga) dengan tonjolan serat di setiap sudutnya; sering menyerang saluran pernapasan.'
+      }
+    };
+
+    const lab3D = {
+      initialized: false,
+      canvas: null,
+      ctx: null,
+      model: 'phage',
+      rotX: 0.28,
+      rotY: 0.45,
+      zoom: 1.0,
+      autoRotate: true,
+      dragging: false,
+      lastX: 0,
+      lastY: 0,
+      rafId: null
+    };
+
+    function initLab3D() {
+      if (lab3D.initialized) return;
+      lab3D.canvas = document.getElementById('lab3DCanvas');
+      if (!lab3D.canvas) return;
+      lab3D.ctx = lab3D.canvas.getContext('2d');
+      lab3D.initialized = true;
+
+      const onDown = (x, y) => { lab3D.dragging = true; lab3D.lastX = x; lab3D.lastY = y; };
+      const onMove = (x, y) => {
+        if (!lab3D.dragging) return;
+        lab3D.rotY += (x - lab3D.lastX) * 0.012;
+        lab3D.rotX += (y - lab3D.lastY) * 0.012;
+        lab3D.lastX = x;
+        lab3D.lastY = y;
+      };
+      const onUp = () => { lab3D.dragging = false; };
+
+      lab3D.canvas.addEventListener('pointerdown', (e) => {
+        lab3D.canvas.setPointerCapture(e.pointerId);
+        onDown(e.clientX, e.clientY);
+      });
+      lab3D.canvas.addEventListener('pointermove', (e) => onMove(e.clientX, e.clientY));
+      lab3D.canvas.addEventListener('pointerup', onUp);
+      lab3D.canvas.addEventListener('pointercancel', onUp);
+      window.addEventListener('resize', resizeLabCanvas);
+
+      resizeLabCanvas();
+      loopLab3D();
+    }
+
+    function resizeLabCanvas() {
+      if (!lab3D.canvas) return;
+      const rect = lab3D.canvas.parentElement.getBoundingClientRect();
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      lab3D.canvas.width = Math.max(280, rect.width) * dpr;
+      lab3D.canvas.height = Math.max(260, rect.height) * dpr;
+      lab3D.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    function setLabModel(model) {
+      playTone(580, 0.07);
+      lab3D.model = model;
+      const spec = LAB_SPECS[model];
+      document.getElementById('labModelBadge').textContent = spec.badge;
+      document.getElementById('labSpecTitle').textContent = spec.title;
+      document.getElementById('labSpecText').textContent = spec.text;
+
+      document.querySelectorAll('.lab-model-btn').forEach(btn => {
+        const act = btn.dataset.model === model;
+        btn.className = act
+          ? 'lab-model-btn btn-touch !min-h-[42px] !text-xs sm:!text-sm justify-start bg-teal-600 text-white'
+          : 'lab-model-btn btn-touch !min-h-[42px] !text-xs sm:!text-sm justify-start bg-white border border-slate-200 text-slate-800';
+      });
+    }
+
+    function toggleAutoRotate() {
+      lab3D.autoRotate = !lab3D.autoRotate;
+      const btn = document.getElementById('btnAutoRotate');
+      btn.textContent = `Auto Putar: ${lab3D.autoRotate ? 'ON' : 'OFF'}`;
+      btn.className = lab3D.autoRotate
+        ? 'px-2.5 py-1 rounded-lg bg-teal-600/90 text-white text-[11px] font-bold'
+        : 'px-2.5 py-1 rounded-lg bg-slate-700 text-slate-200 text-[11px] font-bold';
+    }
+
+    function resetLabCamera() {
+      lab3D.rotX = 0.28;
+      lab3D.rotY = 0.45;
+      lab3D.zoom = 1.0;
+      document.getElementById('labZoomSlider').value = 100;
+      document.getElementById('zoomValLabel').textContent = '100%';
+    }
+
+    function updateLabZoom(val) {
+      lab3D.zoom = Number(val) / 100;
+      document.getElementById('zoomValLabel').textContent = `${val}%`;
+    }
+
+    function project3D(x, y, z, w, h) {
+      const cy = Math.cos(lab3D.rotY), sy = Math.sin(lab3D.rotY);
+      const cx = Math.cos(lab3D.rotX), sx = Math.sin(lab3D.rotX);
+
+      let x1 = x * cy - z * sy;
+      let z1 = x * sy + z * cy;
+      let y2 = y * cx - z1 * sx;
+      let z2 = y * sx + z1 * cx;
+
+      const scale = (320 * lab3D.zoom) / (360 + z2);
+      return { x: w / 2 + x1 * scale, y: h / 2 + y2 * scale, z: z2, s: scale };
+    }
+
+    function drawLine3D(ctx, p1, p2, color, width = 2) {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width;
+      ctx.beginPath();
+      ctx.moveTo(p1.x, p1.y);
+      ctx.lineTo(p2.x, p2.y);
+      ctx.stroke();
+    }
+
+    function loopLab3D() {
+      lab3D.rafId = requestAnimationFrame(loopLab3D);
+      if (appState.currentTab !== 'simulasi' || !lab3D.ctx) return;
+
+      const ctx = lab3D.ctx;
+      const w = lab3D.canvas.clientWidth || 320;
+      const h = lab3D.canvas.clientHeight || 300;
+
+      if (lab3D.autoRotate && !lab3D.dragging) lab3D.rotY += 0.008;
+
+      // Latar belakang gelap modern + grid halus
+      ctx.fillStyle = '#020617';
+      ctx.fillRect(0, 0, w, h);
+
+      const grad = ctx.createRadialGradient(w / 2, h / 2, 10, w / 2, h / 2, Math.max(w, h) * 0.55);
+      grad.addColorStop(0, 'rgba(20, 184, 166, 0.16)');
+      grad.addColorStop(1, 'rgba(2, 6, 23, 0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
+
+      const P = (x, y, z) => project3D(x, y, z, w, h);
+
+      if (lab3D.model === 'phage') {
+        // Kepala prisma heksagonal
+        const topPts = [], botPts = [];
+        for (let i = 0; i < 6; i++) {
+          const a = (i / 6) * Math.PI * 2;
+          topPts.push(P(Math.cos(a) * 44, -85, Math.sin(a) * 44));
+          botPts.push(P(Math.cos(a) * 44, -22, Math.sin(a) * 44));
+        }
+        const apexTop = P(0, -112, 0);
+        const apexBot = P(0, 2, 0);
+        for (let i = 0; i < 6; i++) {
+          const n = (i + 1) % 6;
+          drawLine3D(ctx, topPts[i], topPts[n], '#2dd4bf', 2.2);
+          drawLine3D(ctx, botPts[i], botPts[n], '#2dd4bf', 2.2);
+          drawLine3D(ctx, topPts[i], botPts[i], '#14b8a6', 2);
+          drawLine3D(ctx, apexTop, topPts[i], '#5eead4', 2);
+          drawLine3D(ctx, apexBot, botPts[i], '#0d9488', 2);
+        }
+        // DNA spiral di dalam kepala
+        let prevDna = null;
+        for (let t = 0; t <= 24; t++) {
+          const ang = t * 0.7;
+          const pt = P(Math.cos(ang) * 18, -92 + t * 3.2, Math.sin(ang) * 18);
+          if (prevDna) drawLine3D(ctx, prevDna, pt, '#facc15', 2.5);
+          prevDna = pt;
+        }
+        // Selubung ekor cincin
+        for (let r = 0; r < 6; r++) {
+          const yy = 10 + r * 12;
+          let prevR = null;
+          for (let i = 0; i <= 10; i++) {
+            const a = (i / 10) * Math.PI * 2;
+            const pt = P(Math.cos(a) * 14, yy, Math.sin(a) * 14);
+            if (prevR) drawLine3D(ctx, prevR, pt, '#6366f1', 2.2);
+            prevR = pt;
+          }
+        }
+        // Lempeng dasar & 6 serabut ekor
+        const baseCenter = P(0, 78, 0);
+        for (let i = 0; i < 6; i++) {
+          const a = (i / 6) * Math.PI * 2;
+          const knee = P(Math.cos(a) * 65, 62, Math.sin(a) * 65);
+          const foot = P(Math.cos(a) * 90, 118, Math.sin(a) * 90);
+          drawLine3D(ctx, baseCenter, knee, '#a78bfa', 2.6);
+          drawLine3D(ctx, knee, foot, '#c4b5fd', 2.6);
+        }
+      } else if (lab3D.model === 'corona') {
+        // Bola amplop + spike Fibonacci sphere
+        const pts = [];
+        const N = 42;
+        const golden = Math.PI * (3 - Math.sqrt(5));
+        for (let i = 0; i < N; i++) {
+          const y = 1 - (i / (N - 1)) * 2;
+          const radius = Math.sqrt(1 - y * y);
+          const theta = golden * i;
+          const x = Math.cos(theta) * radius;
+          const z = Math.sin(theta) * radius;
+          const inner = P(x * 68, y * 68, z * 68);
+          const outer = P(x * 98, y * 98, z * 98);
+          pts.push({ inner, outer, z: outer.z });
+        }
+        // Inti bola
+        const center = P(0, 0, 0);
+        ctx.beginPath();
+        ctx.arc(center.x, center.y, 68 * center.s, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(15, 118, 110, 0.35)';
+        ctx.fill();
+        ctx.strokeStyle = '#2dd4bf';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+
+        pts.sort((a, b) => b.z - a.z).forEach(s => {
+          drawLine3D(ctx, s.inner, s.outer, '#fb7185', 2.4);
+          ctx.beginPath();
+          ctx.arc(s.outer.x, s.outer.y, Math.max(3, 6 * s.outer.s), 0, Math.PI * 2);
+          ctx.fillStyle = '#f43f5e';
+          ctx.fill();
+        });
+      } else if (lab3D.model === 'tmv') {
+        // Batang heliks kapsomer + RNA tengah
+        const nodes = [];
+        for (let i = 0; i < 65; i++) {
+          const a = i * 0.65;
+          const y = -110 + i * 3.4;
+          const p = P(Math.cos(a) * 42, y, Math.sin(a) * 42);
+          nodes.push(p);
+        }
+        // Untai RNA kuning di tengah
+        let prevRna = null;
+        for (let i = 0; i < 45; i++) {
+          const a = i * 0.8;
+          const y = -105 + i * 4.8;
+          const p = P(Math.cos(a) * 14, y, Math.sin(a) * 14);
+          if (prevRna) drawLine3D(ctx, prevRna, p, '#facc15', 3);
+          prevRna = p;
+        }
+        nodes.sort((a, b) => b.z - a.z).forEach(n => {
+          ctx.beginPath();
+          ctx.arc(n.x, n.y, Math.max(3.5, 8.5 * n.s), 0, Math.PI * 2);
+          ctx.fillStyle = '#38bdf8';
+          ctx.fill();
+          ctx.strokeStyle = '#e0f2fe';
+          ctx.lineWidth = 1;
+          ctx.stroke();
+        });
+      } else {
+        // Adenovirus ikosahedral
+        const t = (1 + Math.sqrt(5)) / 2;
+        const raw = [
+          [-1, t, 0], [1, t, 0], [-1, -t, 0], [1, -t, 0],
+          [0, -1, t], [0, 1, t], [0, -1, -t], [0, 1, -t],
+          [t, 0, -1], [t, 0, 1], [-t, 0, -1], [-t, 0, 1]
+        ];
+        const verts = raw.map(v => P(v[0] * 48, v[1] * 48, v[2] * 48));
+        const tips = raw.map(v => P(v[0] * 68, v[1] * 68, v[2] * 68));
+        for (let i = 0; i < raw.length; i++) {
+          for (let j = i + 1; j < raw.length; j++) {
+            const dx = raw[i][0] - raw[j][0], dy = raw[i][1] - raw[j][1], dz = raw[i][2] - raw[j][2];
+            const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+            if (dist < 2.1) drawLine3D(ctx, verts[i], verts[j], '#38bdf8', 2.2);
+          }
+          drawLine3D(ctx, verts[i], tips[i], '#f59e0b', 2.5);
+          ctx.beginPath();
+          ctx.arc(tips[i].x, tips[i].y, Math.max(3, 5.5 * tips[i].s), 0, Math.PI * 2);
+          ctx.fillStyle = '#fbbf24';
+          ctx.fill();
+        }
+      }
+    }
+
+    /* =========================================================================
+       9. TAB 5: KUIS PROSES (UMPAN BALIK LANGSUNG)
+       ========================================================================= */
+    const kuisState = { idx: 0, correct: 0, answered: false };
+
+    function initKuisProses() {
+      kuisState.idx = 0;
+      kuisState.correct = 0;
+      kuisState.answered = false;
+      renderKuisQuestion();
+    }
+
+    function renderKuisQuestion() {
+      const q = KUIS_PROSES[kuisState.idx];
+      kuisState.answered = false;
+      document.getElementById('kuisProgressBadge').textContent = `Soal ${kuisState.idx + 1} / ${KUIS_PROSES.length}`;
+      document.getElementById('kuisQuestionText').textContent = `${kuisState.idx + 1}. ${q.q}`;
+      document.getElementById('kuisScoreLive').textContent = `Benar: ${kuisState.correct} / ${KUIS_PROSES.length}`;
+
+      const fb = document.getElementById('kuisFeedbackBox');
+      fb.classList.add('hidden');
+      document.getElementById('btnKuisNext').classList.add('hidden');
+      document.getElementById('btnKuisRestart').classList.add('hidden');
+      document.getElementById('btnKuisToAkhir').classList.add('hidden');
+
+      const box = document.getElementById('kuisOptionsBox');
+      box.innerHTML = q.opts.map((opt, i) => `
+        <button type="button" onclick="jawabKuisProses(${i}, this)" class="kuis-opt-btn btn-touch justify-start text-left bg-white hover:bg-teal-50 border-2 border-slate-200 text-slate-800 !text-sm sm:!text-base">
+          <span class="w-7 h-7 rounded-lg bg-slate-100 text-slate-700 font-extrabold text-xs flex items-center justify-center shrink-0">${String.fromCharCode(65 + i)}</span>
+          <span>${opt}</span>
+        </button>
+      `).join('');
+    }
+
+    function jawabKuisProses(selectedIdx, btnEl) {
+      if (kuisState.answered) return;
+      kuisState.answered = true;
+      const q = KUIS_PROSES[kuisState.idx];
+      const isRight = selectedIdx === q.ans;
+      if (isRight) {
+        kuisState.correct++;
+        playTone(740, 0.14, 'triangle');
+      } else {
+        playTone(230, 0.18, 'sawtooth');
+      }
+
+      document.querySelectorAll('.kuis-opt-btn').forEach((b, i) => {
+        b.disabled = true;
+        if (i === q.ans) {
+          b.classList.remove('bg-white', 'border-slate-200');
+          b.classList.add('bg-emerald-50', 'border-emerald-500', 'text-emerald-950');
+        } else if (i === selectedIdx && !isRight) {
+          b.classList.remove('bg-white', 'border-slate-200');
+          b.classList.add('bg-rose-50', 'border-rose-500', 'text-rose-950');
+        }
+      });
+
+      const fb = document.getElementById('kuisFeedbackBox');
+      fb.className = isRight
+        ? 'p-4 rounded-xl text-xs sm:text-sm font-medium bg-emerald-50 border border-emerald-300 text-emerald-950 animate-fade'
+        : 'p-4 rounded-xl text-xs sm:text-sm font-medium bg-rose-50 border border-rose-300 text-rose-950 animate-fade';
+      fb.innerHTML = `<strong>${isRight ? '✅ Tepat sekali!' : '❌ Kurang tepat.'}</strong> ${q.exp}`;
+      fb.classList.remove('hidden');
+
+      document.getElementById('kuisScoreLive').textContent = `Benar: ${kuisState.correct} / ${KUIS_PROSES.length}`;
+
+      if (kuisState.idx < KUIS_PROSES.length - 1) {
+        document.getElementById('btnKuisNext').classList.remove('hidden');
+      } else {
+        document.getElementById('btnKuisRestart').classList.remove('hidden');
+        document.getElementById('btnKuisToAkhir').classList.remove('hidden');
+      }
+    }
+
+    function nextKuisQuestion() {
+      kuisState.idx++;
+      renderKuisQuestion();
+    }
+
+    /* =========================================================================
+       10. TAB 6: ASESMEN AKHIR (SUMATIF 10 SOAL)
+       ========================================================================= */
+    function renderAsesmenAkhirQuestions() {
+      const container = document.getElementById('asesmenAkhirContainer');
+      container.innerHTML = SOAL_ASESMEN_AKHIR.map((item, idx) => `
+        <div class="p-4 sm:p-5 rounded-2xl bg-slate-50 border border-slate-200">
+          <p class="font-bold text-slate-900 text-sm sm:text-base mb-3">${item.q}</p>
+          <div class="grid grid-cols-1 gap-2">
+            ${item.opts.map((opt, oIdx) => `
+              <label class="flex items-center gap-3 p-3 rounded-xl bg-white border-2 border-slate-200 hover:border-blue-400 cursor-pointer transition text-xs sm:text-sm font-medium">
+                <input type="radio" name="akhir_q_${idx}" value="${oIdx}" class="w-4 h-4 accent-blue-600 shrink-0" />
+                <span>${opt}</span>
+              </label>
+            `).join('')}
+          </div>
+        </div>
+      `).join('');
+    }
+
+    function hitungAsesmenAkhir() {
+      let benar = 0;
+      let terjawab = 0;
+      SOAL_ASESMEN_AKHIR.forEach((item, idx) => {
+        const checked = document.querySelector(`input[name="akhir_q_${idx}"]:checked`);
+        if (checked) {
+          terjawab++;
+          if (Number(checked.value) === item.ans) benar++;
+        }
+      });
+
+      if (terjawab < SOAL_ASESMEN_AKHIR.length) {
+        showToast(`Masih ada ${SOAL_ASESMEN_AKHIR.length - terjawab} soal yang belum dijawab!`, 'warn');
+        return;
+      }
+
+      const skor = Math.round((benar / SOAL_ASESMEN_AKHIR.length) * 100);
+      appState.skorAkhir = skor;
+      appState.asesmenAkhirDone = true;
+      playTone(780, 0.18, 'triangle');
+
+      const gain = skor - appState.skorAwal;
+      document.getElementById('akhirSkorBig').textContent = skor;
+      document.getElementById('akhirDeltaText').textContent = `${gain >= 0 ? '+' : ''}${gain} poin dari Awal`;
+      document.getElementById('akhirBenarCount').textContent = `Benar ${benar} dari ${SOAL_ASESMEN_AKHIR.length} soal`;
+      document.getElementById('akhirMotivasi').textContent = skor >= 80
+        ? 'Luar biasa! Pemahamanmu tentang Dunia Virus sudah sangat mantap.'
+        : skor >= 60
+          ? 'Bagus! Terus asah bagian yang masih terasa menantang di tahap refleksi.'
+          : 'Tetap semangat! Kamu bisa meninjau kembali Materi Pokok sebelum mengirim refleksi.';
+
+      document.getElementById('hasilAsesmenAkhir').classList.remove('hidden');
+      updateRefleksiSummary();
+    }
+
+    /* =========================================================================
+       11. TAB 7: REFLEKSI & KIRIM HASIL KE GOOGLE SHEETS
+       ========================================================================= */
+    function setRating(val) {
+      playTone(480 + val * 55, 0.08);
+      appState.ratingPemahaman = val;
+      const labels = ['', '1 - Masih Bingung', '2 - Mulai Paham', '3 - Cukup Paham', '4 - Paham Baik', '5 - Sangat Paham!'];
+      document.getElementById('ratingTextLabel').textContent = labels[val];
+      document.querySelectorAll('#starRatingContainer .star-btn').forEach((btn, idx) => {
+        btn.classList.toggle('text-amber-400', idx < val);
+        btn.classList.toggle('text-slate-300', idx >= val);
+      });
+    }
+
+    function setPerasaan(val, btnEl) {
+      playTone(560, 0.06);
+      appState.perasaanBelajar = val;
+      document.querySelectorAll('#perasaanContainer .perasaan-btn').forEach(b => {
+        b.classList.remove('bg-teal-600', 'text-white', 'border-teal-600');
+        b.classList.add('bg-white', 'text-slate-800', 'border-slate-200');
+      });
+      btnEl.classList.remove('bg-white', 'text-slate-800', 'border-slate-200');
+      btnEl.classList.add('bg-teal-600', 'text-white', 'border-teal-600');
+    }
+
+    function updateRefleksiSummary() {
+      document.getElementById('sumNama').textContent = appState.currentUser ? appState.currentUser.nama : '-';
+      document.getElementById('sumKelas').textContent = appState.currentUser ? appState.currentUser.kelas : '-';
+      document.getElementById('sumAwal').textContent = appState.skorAwal;
+      document.getElementById('sumAkhir').textContent = appState.skorAkhir;
+      document.getElementById('sumNK').textContent = getNonKognitifString();
+    }
+
+    async function kirimHasilKeGuru() {
+      if (!appState.currentUser) {
+        showToast('Silakan login sebagai murid terlebih dahulu.', 'error');
+        return;
+      }
+      if (!appState.ratingPemahaman || !appState.perasaanBelajar) {
+        showToast('Mohon pilih rating bintang dan perasaan belajarmu dulu ya!', 'warn');
+        return;
+      }
+
+      const btn = document.getElementById('btnKirimSheets');
+      const statusBox = document.getElementById('submitStatusBox');
+      const rencana = document.getElementById('inputRencana').value.trim() || '-';
+
+      const payload = {
+        nama: appState.currentUser.nama,
+        kelas: appState.currentUser.kelas,
+        skorAwal: appState.skorAwal,
+        skorAkhir: appState.skorAkhir,
+        ratingPemahaman: appState.ratingPemahaman,
+        perasaanBelajar: appState.perasaanBelajar,
+        rencanaPerbaikan: rencana,
+        nonKognitif: getNonKognitifString()
+      };
+
+      btn.disabled = true;
+      btn.innerHTML = '⏳ Mengirim hasil ke Google Sheets...';
+      statusBox.classList.add('hidden');
+
+      const onSuccess = (res) => {
+        btn.disabled = false;
+        btn.innerHTML = '✅ Kirim Ulang Hasil ke Google Sheets';
+        statusBox.className = 'p-3.5 rounded-xl text-xs sm:text-sm font-bold bg-emerald-500/20 border border-emerald-400 text-emerald-200 animate-fade';
+        statusBox.textContent = (res && res.message) || 'Hasil belajar berhasil dikirim dan tersimpan di Google Sheets Guru!';
+        statusBox.classList.remove('hidden');
+        playTone(820, 0.16, 'triangle');
+        showToast('Hasil belajar berhasil tersimpan!', 'success');
+      };
+
+      const onError = (msg) => {
+        btn.disabled = false;
+        btn.innerHTML = '🚀 Kirim Hasil ke Google Sheets Guru';
+        statusBox.className = 'p-3.5 rounded-xl text-xs sm:text-sm font-bold bg-rose-500/20 border border-rose-400 text-rose-200 animate-fade';
+        statusBox.textContent = '❌ ' + msg;
+        statusBox.classList.remove('hidden');
+        showToast('Gagal mengirim hasil: ' + msg, 'error');
+      };
+
+      if (appState.isGAS) {
+        google.script.run
+          .withSuccessHandler((res) => (res && res.status === 'success') ? onSuccess(res) : onError(res ? res.message : 'Gagal menyimpan.'))
+          .withFailureHandler((err) => onError(err.message))
+          .simpanHasil(payload);
+      } else if (appState.useFetchAPI) {
+        try {
+          const resp = await fetch(GAS_API_URL.trim(), {
+            method: 'POST',
+            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+            body: JSON.stringify({ action: 'simpanHasil', data: payload }),
+            redirect: 'follow'
+          });
+          const text = await resp.text();
+          let res = { status: 'success', message: 'Data terkirim ke Google Sheets!' };
+          try { res = JSON.parse(text); } catch (_) {}
+          if (res.status === 'error') onError(res.message);
+          else onSuccess(res);
+        } catch (err) {
+          onError('Koneksi gagal: ' + err.message);
+        }
+      } else {
+        // Mode lokal: simpan ke localStorage
+        const list = JSON.parse(localStorage.getItem('mpi_virus_rekap') || '[]');
+        list.unshift({ ...payload, timestamp: new Date().toLocaleString('id-ID') });
+        localStorage.setItem('mpi_virus_rekap', JSON.stringify(list));
+        onSuccess({ message: 'Tersimpan di penyimpanan lokal browser (Mode Pratinjau).' });
+      }
+    }
+
+    /* =========================================================================
+       12. DASHBOARD GURU, DETAIL SISWA, & EXPORT PDF / CSV
+       ========================================================================= */
+    function openTeacherLoginModal() {
+      document.getElementById('teacherLoginErr').classList.add('hidden');
+      document.getElementById('inputTeacherPass').value = '';
+      document.getElementById('modalTeacherLogin').classList.remove('hidden');
+      setTimeout(() => document.getElementById('inputTeacherPass').focus(), 80);
+    }
+
+    function closeTeacherLoginModal() {
+      document.getElementById('modalTeacherLogin').classList.add('hidden');
+    }
+
+    function handleTeacherLogin(event) {
+      event.preventDefault();
+      const pass = document.getElementById('inputTeacherPass').value.trim();
+      if (pass !== TEACHER_PASSWORD) {
+        document.getElementById('teacherLoginErr').classList.remove('hidden');
+        playTone(220, 0.16, 'sawtooth');
+        return;
+      }
+      closeTeacherLoginModal();
+      document.getElementById('screenLogin').classList.add('hidden');
+      document.getElementById('screenApp').classList.add('hidden');
+      document.getElementById('mobileBottomNav').classList.add('hidden');
+      document.getElementById('screenTeacher').classList.remove('hidden');
+      muatDataRekapGuru();
+    }
+
+    function tutupDashboardGuru() {
+      document.getElementById('screenTeacher').classList.add('hidden');
+      if (appState.currentUser) {
+        document.getElementById('screenApp').classList.remove('hidden');
+        document.getElementById('mobileBottomNav').classList.remove('hidden');
+      } else {
+        document.getElementById('screenLogin').classList.remove('hidden');
+      }
+    }
+
     async function muatDataRekapGuru() {
       const onLoaded = (res) => {
         appState.rekapData = (res && res.status === 'success' && Array.isArray(res.data)) ? res.data : [];
@@ -1245,4 +2435,259 @@
         renderTabelRekap();
       }
     }
-// ... existing code ... -->
+
+    function populateFilterKelasGuru() {
+      const sel = document.getElementById('filterKelasGuru');
+      const current = sel.value || 'ALL';
+      const kelasSet = [...new Set(appState.rekapData.map(r => r.kelas))].sort();
+      sel.innerHTML = '<option value="ALL">Semua Kelas</option>';
+      kelasSet.forEach(k => {
+        const opt = document.createElement('option');
+        opt.value = k;
+        opt.textContent = k;
+        sel.appendChild(opt);
+      });
+      if ([...sel.options].some(o => o.value === current)) sel.value = current;
+    }
+
+    function escapeHtml(str) {
+      return String(str || '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+    }
+
+    function getRekomendasiGuru(item) {
+      const gain = Number(item.skorAkhir || 0) - Number(item.skorAwal || 0);
+      if (item.skorAkhir >= 80) {
+        return `Tuntas sangat baik (Gain ${gain >= 0 ? '+' : ''}${gain}). Dapat diberikan pengayaan studi kasus mutasi virus atau terapi gen.`;
+      }
+      if (item.skorAkhir >= 65) {
+        return `Tuntas cukup baik (Gain ${gain >= 0 ? '+' : ''}${gain}). Perkuat kembali konsep reproduksi litik vs lisogenik melalui diskusi singkat.`;
+      }
+      return `Perlu pendampingan/remedial (Skor Akhir ${item.skorAkhir}). Disarankan meninjau ulang diagram struktur virus dan latihan kuis proses sesuai gaya belajar murid.`;
+    }
+
+    function renderTabelRekap() {
+      const kelasFilter = document.getElementById('filterKelasGuru').value;
+      const query = document.getElementById('searchNamaGuru').value.trim().toLowerCase();
+
+      const filtered = appState.rekapData.filter(item => {
+        const matchKelas = kelasFilter === 'ALL' || item.kelas === kelasFilter;
+        const matchNama = !query || String(item.nama || '').toLowerCase().includes(query);
+        return matchKelas && matchNama;
+      });
+      appState.filteredRekap = filtered;
+
+      // Update KPI
+      const total = filtered.length;
+      const avgAwal = total ? Math.round(filtered.reduce((a, b) => a + Number(b.skorAwal || 0), 0) / total) : 0;
+      const avgAkhir = total ? Math.round(filtered.reduce((a, b) => a + Number(b.skorAkhir || 0), 0) / total) : 0;
+      const avgGain = avgAkhir - avgAwal;
+
+      document.getElementById('kpiTotal').textContent = total;
+      document.getElementById('kpiAwal').textContent = avgAwal;
+      document.getElementById('kpiAkhir').textContent = avgAkhir;
+      document.getElementById('kpiGain').textContent = `${avgGain >= 0 ? '+' : ''}${avgGain}`;
+
+      const tbody = document.getElementById('tbodyRekapDesktop');
+      const mobileCards = document.getElementById('cardsRekapMobile');
+
+      if (total === 0) {
+        tbody.innerHTML = '<tr><td colspan="9" class="p-8 text-center text-slate-400 font-semibold">Belum ada data kiriman murid.</td></tr>';
+        mobileCards.innerHTML = '<div class="p-6 text-center text-slate-400 font-semibold bg-white rounded-2xl border border-slate-200">Belum ada data kiriman murid.</div>';
+        return;
+      }
+
+      tbody.innerHTML = filtered.map((r, idx) => `
+        <tr class="hover:bg-slate-50 transition">
+          <td class="p-3 text-xs text-slate-500 whitespace-nowrap">${escapeHtml(r.timestamp)}</td>
+          <td class="p-3 font-bold text-slate-900">${escapeHtml(r.nama)}</td>
+          <td class="p-3"><span class="px-2 py-0.5 rounded-full bg-teal-100 text-teal-800 text-xs font-extrabold">${escapeHtml(r.kelas)}</span></td>
+          <td class="p-3 text-center font-bold text-sky-700">${r.skorAwal}</td>
+          <td class="p-3 text-center font-extrabold text-emerald-700">${r.skorAkhir}</td>
+          <td class="p-3 text-center font-bold text-amber-500 whitespace-nowrap">${'★'.repeat(Math.min(5, Math.max(0, r.ratingPemahaman || 0)))}</td>
+          <td class="p-3 text-xs">
+            <div class="font-bold text-slate-800">${escapeHtml(r.perasaanBelajar)}</div>
+            <div class="text-slate-500 truncate max-w-[200px]">${escapeHtml(r.nonKognitif)}</div>
+          </td>
+          <td class="p-3 text-xs text-slate-600 max-w-[200px] truncate">${escapeHtml(r.rencanaPerbaikan)}</td>
+          <td class="p-3 text-center whitespace-nowrap">
+            <button onclick="openStudentDetailModal(${idx})" class="px-2.5 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold text-xs mr-1">👁️ Detail</button>
+            <button onclick="exportPDFSiswaByIndex(${idx})" class="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-xs">📄 PDF</button>
+          </td>
+        </tr>
+      `).join('');
+
+      mobileCards.innerHTML = filtered.map((r, idx) => {
+        const gain = Number(r.skorAkhir || 0) - Number(r.skorAwal || 0);
+        return `
+          <div class="p-4 rounded-2xl bg-white border border-slate-200 shadow-sm space-y-2.5">
+            <div class="flex items-start justify-between gap-2">
+              <div>
+                <h4 class="font-extrabold text-slate-900 text-base">${escapeHtml(r.nama)}</h4>
+                <p class="text-[11px] text-slate-400">${escapeHtml(r.timestamp)}</p>
+              </div>
+              <span class="px-2.5 py-0.5 rounded-full bg-teal-100 text-teal-800 text-xs font-extrabold">${escapeHtml(r.kelas)}</span>
+            </div>
+            <div class="grid grid-cols-3 gap-2 text-center bg-slate-50 rounded-xl p-2">
+              <div><p class="text-[10px] text-slate-500 font-bold">AWAL</p><p class="font-extrabold text-sky-700">${r.skorAwal}</p></div>
+              <div><p class="text-[10px] text-slate-500 font-bold">AKHIR</p><p class="font-extrabold text-emerald-700">${r.skorAkhir}</p></div>
+              <div><p class="text-[10px] text-slate-500 font-bold">GAIN</p><p class="font-extrabold text-amber-600">${gain >= 0 ? '+' : ''}${gain}</p></div>
+            </div>
+            <p class="text-xs text-slate-600 line-clamp-2"><strong>Refleksi:</strong> ${escapeHtml(r.rencanaPerbaikan)}</p>
+            <div class="flex gap-2 pt-1">
+              <button onclick="openStudentDetailModal(${idx})" class="flex-1 py-2 rounded-xl bg-indigo-50 text-indigo-700 font-bold text-xs">👁️ Detail Lengkap</button>
+              <button onclick="exportPDFSiswaByIndex(${idx})" class="flex-1 py-2 rounded-xl bg-rose-50 text-rose-700 font-bold text-xs">📄 Export PDF</button>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function openStudentDetailModal(idx) {
+      const item = appState.filteredRekap[idx];
+      if (!item) return;
+      appState.selectedDetailItem = item;
+      const gain = Number(item.skorAkhir || 0) - Number(item.skorAwal || 0);
+
+      document.getElementById('detKelas').textContent = item.kelas;
+      document.getElementById('detWaktu').textContent = item.timestamp;
+      document.getElementById('detNama').textContent = item.nama;
+      document.getElementById('detAwal').textContent = item.skorAwal;
+      document.getElementById('detAkhir').textContent = item.skorAkhir;
+      document.getElementById('detGain').textContent = `${gain >= 0 ? '+' : ''}${gain}`;
+      document.getElementById('detRating').textContent = `${'★'.repeat(item.ratingPemahaman || 0)} (${item.ratingPemahaman || 0}/5)`;
+      document.getElementById('detPerasaan').textContent = item.perasaanBelajar || '-';
+      document.getElementById('detNonKognitif').textContent = item.nonKognitif || '-';
+      document.getElementById('detRefleksi').textContent = item.rencanaPerbaikan || '-';
+      document.getElementById('detRekomendasi').textContent = getRekomendasiGuru(item);
+
+      document.getElementById('modalStudentDetail').classList.remove('hidden');
+    }
+
+    function closeStudentDetailModal() {
+      document.getElementById('modalStudentDetail').classList.add('hidden');
+    }
+
+    function exportPDFSiswaByIndex(idx) {
+      const item = appState.filteredRekap[idx];
+      if (item) generateIndividualPDF(item);
+    }
+
+    function exportPDFSiswaAktif() {
+      if (appState.selectedDetailItem) generateIndividualPDF(appState.selectedDetailItem);
+    }
+
+    function generateIndividualPDF(item) {
+      try {
+        const { jsPDF } = window.jspdf;
+        const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+        const gain = Number(item.skorAkhir || 0) - Number(item.skorAwal || 0);
+
+        doc.setFillColor(15, 118, 110);
+        doc.rect(0, 0, 210, 32, 'F');
+        doc.setTextColor(255, 255, 255);
+        doc.setFontSize(16);
+        doc.text('LAPORAN INDIVIDUAL MPI BIOLOGI KELAS 10', 14, 15);
+        doc.setFontSize(10);
+        doc.text('Materi Pokok: Dunia Virus (Struktur, Reproduksi, dan Peranan)', 14, 23);
+
+        doc.setTextColor(15, 23, 42);
+        doc.autoTable({
+          startY: 40,
+          head: [['Komponen Laporan', 'Detail Hasil Murid']],
+          body: [
+            ['Nama Murid', item.nama || '-'],
+            ['Kelas', item.kelas || '-'],
+            ['Waktu Pengiriman', item.timestamp || '-'],
+            ['Skor Asesmen Awal', String(item.skorAwal || 0)],
+            ['Skor Asesmen Akhir', String(item.skorAkhir || 0)],
+            ['Peningkatan (Gain)', `${gain >= 0 ? '+' : ''}${gain} poin`],
+            ['Rating Pemahaman Diri', `${item.ratingPemahaman || 0} / 5 Bintang`],
+            ['Perasaan Belajar', item.perasaanBelajar || '-'],
+            ['Profil Non-Kognitif', item.nonKognitif || '-'],
+            ['Refleksi & Rencana Perbaikan', item.rencanaPerbaikan || '-'],
+            ['Rekomendasi Tindak Lanjut', getRekomendasiGuru(item)]
+          ],
+          headStyles: { fillColor: [30, 58, 138] },
+          columnStyles: { 0: { fontStyle: 'bold', cellWidth: 58 } },
+          styles: { fontSize: 10, cellPadding: 4 }
+        });
+
+        const safeName = String(item.nama || 'Siswa').replace(/[^a-zA-Z0-9_-]/g, '_');
+        doc.save(`Laporan_MPI_${safeName}_${item.kelas || ''}.pdf`);
+        showToast('PDF laporan siswa berhasil diunduh!', 'success');
+      } catch (err) {
+        showToast('Gagal membuat PDF: ' + err.message, 'error');
+      }
+    }
+
+    function exportPDFRekap() {
+      if (!appState.filteredRekap.length) {
+        showToast('Tidak ada data untuk diekspor ke PDF.', 'warn');
+        return;
+      }
+      try {
+        const { jsPDF } = window.jspdf;
+        const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+        doc.setFontSize(15);
+        doc.text('Rekap Hasil MPI Biologi Kelas 10 — Dunia Virus', 14, 15);
+        doc.setFontSize(9);
+        doc.text(`Dicetak pada: ${new Date().toLocaleString('id-ID')} | Total: ${appState.filteredRekap.length} murid`, 14, 21);
+
+        const rows = appState.filteredRekap.map((r, i) => [
+          i + 1,
+          r.timestamp,
+          r.nama,
+          r.kelas,
+          r.skorAwal,
+          r.skorAkhir,
+          (r.skorAkhir - r.skorAwal >= 0 ? '+' : '') + (r.skorAkhir - r.skorAwal),
+          `${r.ratingPemahaman}/5`,
+          r.perasaanBelajar,
+          r.nonKognitif,
+          r.rencanaPerbaikan
+        ]);
+
+        doc.autoTable({
+          startY: 26,
+          head: [['No', 'Waktu', 'Nama', 'Kelas', 'Awal', 'Akhir', 'Gain', 'Rating', 'Perasaan', 'Non-Kognitif', 'Refleksi']],
+          body: rows,
+          headStyles: { fillColor: [15, 118, 110] },
+          styles: { fontSize: 7.5, cellPadding: 2.2 }
+        });
+
+        doc.save('Rekap_MPI_Virus_Kelas10.pdf');
+        showToast('PDF rekap kelas berhasil diunduh!', 'success');
+      } catch (err) {
+        showToast('Gagal export PDF: ' + err.message, 'error');
+      }
+    }
+
+    function exportCSVRekap() {
+      if (!appState.filteredRekap.length) {
+        showToast('Tidak ada data untuk diekspor ke CSV.', 'warn');
+        return;
+      }
+      const headers = ['Timestamp', 'Nama Murid', 'Kelas', 'Skor Awal', 'Skor Akhir', 'Gain', 'Rating', 'Perasaan', 'Non-Kognitif', 'Refleksi'];
+      const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+      const lines = [headers.map(esc).join(',')];
+      appState.filteredRekap.forEach(r => {
+        lines.push([
+          r.timestamp, r.nama, r.kelas, r.skorAwal, r.skorAkhir,
+          r.skorAkhir - r.skorAwal, r.ratingPemahaman, r.perasaanBelajar, r.nonKognitif, r.rencanaPerbaikan
+        ].map(esc).join(','));
+      });
+      const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'Rekap_MPI_Virus_Kelas10.csv';
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast('CSV rekap berhasil diunduh!', 'success');
+    }
+
+    // Jalankan inisialisasi saat halaman selesai dimuat
+    window.addEventListener('DOMContentLoaded', initApp);
+  </script>
+</body>
+</html>

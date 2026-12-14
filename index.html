@@ -1090,9 +1090,8 @@
     const TAB_ORDER = ['apersepsi', 'asesmenAwal', 'materi', 'simulasi', 'kuis', 'asesmenAkhir', 'refleksi'];
     const TEACHER_PASSWORD = 'guru123'; // Silakan ubah sesuai kebutuhan guru
 
-    // TEMPEL URL WEB APP GOOGLE APPS SCRIPT ANDA DI SINI (akhiran /exec) agar GitHub Pages terhubung ke Google Sheets:
-    // Contoh: 'https://script.google.com/macros/s/AKfycbxxxxxxxxxxxxxxxx/exec'
-    const GAS_API_URL = '';
+    // URL Web App Google Apps Script (terhubung ke Google Sheets)
+    const GAS_API_URL = 'https://script.google.com/macros/s/AKfycbzg29PqWtMsDr5D9KZqtM-Q2VIoledfFlyWTgKZDWYfsiyv5Rz7xiETxmyHFEx1o2Y5Bw/exec';
 
     const SAMPLE_SISWA = [
 // ... existing code ... -->
@@ -1105,15 +1104,89 @@
     /* =========================================================================
        3. INISIALISASI & LOGIN MURID (TERHUBUNG DENGAN kode.gs / API GITHUB)
        ========================================================================= */
+
+    /**
+     * Helper JSONP fallback jika fetch terblokir CORS/jaringan sekolah
+     */
+    function fetchGasJsonp(action, timeoutMs = 10000) {
+      return new Promise((resolve, reject) => {
+        const cbName = 'gasCb_' + Date.now() + '_' + Math.floor(Math.random() * 10000);
+        const script = document.createElement('script');
+        let done = false;
+
+        const cleanup = () => {
+          if (script.parentNode) script.parentNode.removeChild(script);
+          try { delete window[cbName]; } catch (_) { window[cbName] = undefined; }
+        };
+
+        const timer = setTimeout(() => {
+          if (done) return;
+          done = true;
+          cleanup();
+          reject(new Error('Koneksi ke Google Sheets melebihi batas waktu (timeout).'));
+        }, timeoutMs);
+
+        window[cbName] = (data) => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          cleanup();
+          resolve(data);
+        };
+
+        script.onerror = () => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          cleanup();
+          reject(new Error('Gagal memuat respon JSONP dari Google Apps Script.'));
+        };
+
+        const sep = GAS_API_URL.includes('?') ? '&' : '?';
+        script.src = `${GAS_API_URL.trim()}${sep}action=${encodeURIComponent(action)}&callback=${cbName}&_t=${Date.now()}`;
+        document.head.appendChild(script);
+      });
+    }
+
+    /**
+     * Helper GET ke Google Apps Script dengan timeout 10 detik + otomatis fallback JSONP
+     */
+    async function fetchGasGet(action, timeoutMs = 10000) {
+      const sep = GAS_API_URL.includes('?') ? '&' : '?';
+      const url = `${GAS_API_URL.trim()}${sep}action=${encodeURIComponent(action)}&_t=${Date.now()}`;
+
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        const resp = await fetch(url, {
+          method: 'GET',
+          redirect: 'follow',
+          cache: 'no-store',
+          signal: controller.signal
+        });
+        clearTimeout(timer);
+
+        const text = await resp.text();
+        return JSON.parse(text);
+      } catch (fetchErr) {
+        // Jika fetch gagal (misalnya CORS atau redirect), coba JSONP
+        return await fetchGasJsonp(action, timeoutMs);
+      }
+    }
+
     async function initApp() {
       const statusEl = document.getElementById('studentDataStatus');
+      statusEl.className = 'mb-4 px-3.5 py-2.5 rounded-xl bg-slate-100/90 border border-slate-200 text-xs sm:text-sm font-semibold text-slate-600 flex items-center gap-2';
+      statusEl.innerHTML = '<span>⏳</span> Memuat daftar siswa dari Google Sheets...';
 
       const onSiswaLoaded = (res) => {
-        if (res && res.status === 'success' && res.data.length > 0) {
+        if (res && res.status === 'success' && Array.isArray(res.data) && res.data.length > 0) {
           appState.siswaList = res.data;
           populateKelasDropdown();
           statusEl.className = 'mb-4 px-3.5 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs sm:text-sm font-bold text-emerald-800 flex items-center gap-2';
           statusEl.innerHTML = `<span>✅</span> Terhubung ke Google Sheets (${res.data.length} murid siap masuk).`;
+        } else if (res && res.status === 'error') {
+          fallbackSampleSiswa('Error dari Sheets: ' + (res.message || 'Tidak diketahui'));
         } else {
           fallbackSampleSiswa('Sheet Data Siswa masih kosong, menggunakan data contoh.');
         }
@@ -1126,114 +1199,29 @@
           .ambilDataSiswa();
       } else if (appState.useFetchAPI) {
         try {
-          const resp = await fetch(`${GAS_API_URL.trim()}?action=ambilDataSiswa`);
-          const res = await resp.json();
+          const res = await fetchGasGet('ambilDataSiswa', 10000);
           onSiswaLoaded(res);
         } catch (err) {
-          fallbackSampleSiswa('Gagal terhubung ke API Google Sheets: ' + err.message);
+          fallbackSampleSiswa('Gagal terhubung ke API Google Sheets (' + err.message + '). Pastikan Web App sudah di-deploy sebagai "Siapa saja (Anyone)".');
         }
       } else {
         fallbackSampleSiswa('Mode Pratinjau Lokal aktif (isi GAS_API_URL untuk koneksi Google Sheets).');
         document.getElementById('localPreviewHint').classList.remove('hidden');
       }
 
-      // Render komponen awal
-      renderAsesmenAwalQuestions();
-      setCycleView('litik');
-      initKuisProses();
-      renderAsesmenAkhirQuestions();
-    }
-// ... existing code ... -->
-    async function kirimHasilKeGuru() {
-      if (!appState.currentUser) {
-        showToast('Silakan login sebagai murid terlebih dahulu.', 'error');
-        return;
-      }
-      if (appState.ratingPemahaman === 0 || !appState.perasaanBelajar) {
-        showToast('Pilih rating bintang dan perasaan belajarmu dulu ya!', 'warning');
-        return;
-      }
-
-      const payload = {
-        nama: appState.currentUser.nama,
-        kelas: appState.currentUser.kelas,
-        skorAwal: appState.skorAwal,
-        skorAkhir: appState.skorAkhir,
-        ratingPemahaman: appState.ratingPemahaman,
-        perasaanBelajar: appState.perasaanBelajar,
-        rencanaPerbaikan: document.getElementById('inputRencana').value.trim() || '-',
-        nonKognitif: getNonKognitifString()
-      };
-
-      const btn = document.getElementById('btnKirimSheets');
-      const statusBox = document.getElementById('submitStatusBox');
-      btn.disabled = true;
-      btn.innerHTML = '⏳ Mengirim data ke Google Sheets...';
-
-      const onSuccess = (res) => {
-        btn.disabled = false;
-        btn.innerHTML = '✅ Terkirim! Kirim Ulang jika Perlu';
-        statusBox.className = 'p-3.5 rounded-xl bg-emerald-500/20 border border-emerald-400 text-emerald-200 text-xs sm:text-sm font-bold animate-fade';
-        statusBox.textContent = (res && res.message) ? res.message : 'Berhasil disimpan ke Google Sheets!';
-        statusBox.classList.remove('hidden');
-        playTone(840, 0.18);
-        showToast('Hasil belajar berhasil dikirim ke Guru!', 'success');
-      };
-
-      const onError = (msg) => {
-        btn.disabled = false;
-        btn.innerHTML = '🚀 Kirim Hasil ke Google Sheets Guru';
-        statusBox.className = 'p-3.5 rounded-xl bg-rose-500/20 border border-rose-400 text-rose-200 text-xs sm:text-sm font-bold animate-fade';
-        statusBox.textContent = 'Gagal mengirim: ' + msg;
-        statusBox.classList.remove('hidden');
-        showToast('Gagal menyimpan ke Sheets.', 'error');
-      };
-
-      if (appState.isGAS) {
-        google.script.run
-          .withSuccessHandler(onSuccess)
-          .withFailureHandler((err) => onError(err.message))
-          .simpanHasil(payload);
-      } else if (appState.useFetchAPI) {
-        try {
-          const resp = await fetch(GAS_API_URL.trim(), {
-            method: 'POST',
-            headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-            body: JSON.stringify({ action: 'simpanHasil', data: payload })
-          });
-          const res = await resp.json();
-          if (res && res.status === 'success') {
-            onSuccess(res);
-          } else {
-            onError((res && res.message) || 'Respon server tidak valid.');
-          }
-        } catch (err) {
-          onError(err.message);
-        }
-      } else {
-        // Fallback LocalStorage untuk pratinjau lokal
-        const existing = JSON.parse(localStorage.getItem('mpi_virus_rekap') || '[]');
-        existing.unshift({
-          timestamp: new Date().toLocaleString('id-ID'),
-          ...payload
-        });
-        localStorage.setItem('mpi_virus_rekap', JSON.stringify(existing));
-
-        setTimeout(() => {
-          btn.disabled = false;
-          btn.innerHTML = '✅ Tersimpan (Mode Lokal)';
-          statusBox.className = 'p-3.5 rounded-xl bg-emerald-500/20 border border-emerald-400 text-emerald-200 text-xs sm:text-sm font-bold animate-fade';
-          statusBox.textContent = 'Tersimpan di penyimpanan lokal pratinjau! Buka Dashboard Guru untuk melihat hasilnya.';
-          statusBox.classList.remove('hidden');
-          playTone(840, 0.18);
-          showToast('Hasil tersimpan di mode pratinjau lokal!', 'success');
-        }, 500);
+      // Render komponen awal (cukup sekali agar tidak duplikat saat tombol muat ulang ditekan)
+      if (!appState.uiInitialized) {
+        appState.uiInitialized = true;
+        renderAsesmenAwalQuestions();
+        setCycleView('litik');
+        initKuisProses();
+        renderAsesmenAkhirQuestions();
       }
     }
 // ... existing code ... -->
     async function muatDataRekapGuru() {
       const onLoaded = (res) => {
-        appState.rekapData = (res && res.status === 'success') ? res.data : [];
+        appState.rekapData = (res && res.status === 'success' && Array.isArray(res.data)) ? res.data : [];
         populateFilterKelasGuru();
         renderTabelRekap();
         showToast(`Memuat ${appState.rekapData.length} data rekap dari Sheets.`, 'success');
@@ -1246,8 +1234,7 @@
           .ambilDataRekap();
       } else if (appState.useFetchAPI) {
         try {
-          const resp = await fetch(`${GAS_API_URL.trim()}?action=ambilDataRekap`);
-          const res = await resp.json();
+          const res = await fetchGasGet('ambilDataRekap', 10000);
           onLoaded(res);
         } catch (err) {
           showToast('Gagal memuat rekap dari API Sheets: ' + err.message, 'error');
